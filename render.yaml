@@ -1,11 +1,11 @@
 services:
-  - type: worker
-    name: iran-stock-market-watch
+  - type: web
+    name: iran-stock-scanner
     runtime: python
     region: frankfurt
     plan: starter
     buildCommand: pip install -r requirements.txt
-    startCommand: python market_watch_worker.py
+    startCommand: streamlit run app.py --server.address 0.0.0.0 --server.port $PORT
     autoDeploy: false
     envVars:
       - key: POLL_SECONDS
