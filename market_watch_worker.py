@@ -173,7 +173,7 @@ def run():
             for code in set(changed): persist_quote(c,quotes[code])
             evaluate_events(c,quotes); c.commit()
             if number(new_refid): refid=number(new_refid)
-            log.info("poll_ok changed=%d instruments=%d limits=%d ref=%s state=%s",len(set(changed)),len(quotes),len(limits),refid,state[:80]))
+            log.info("poll_ok changed=%d instruments=%d limits=%d ref=%s state=%s",len(set(changed)),len(quotes),len(limits),refid,state[:80])
         except Exception as exc:
             c.rollback(); log.exception("poll_failed: %s",exc)
         time.sleep(max(1,POLL_SECONDS-(time.monotonic()-start)))
