@@ -2,14 +2,18 @@ import json
 import os
 import sqlite3
 import threading
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import streamlit as st
 import market_watch_worker
 
 DB = Path(os.getenv("SCANNER_DB_PATH", "/var/data/market_watch.sqlite3"))
+TEHRAN = ZoneInfo("Asia/Tehran")
 st.set_page_config(page_title="اسکنر بورس ایران", page_icon="📈", layout="wide")
+
 
 @st.cache_resource
 def start_collector():
@@ -17,50 +21,73 @@ def start_collector():
     thread.start()
     return thread
 
+
 collector = start_collector()
 st.title("📈 اسکنر بورس و فرابورس")
-st.caption("دریافت پیوسته داده‌های بازار و غربال اولیه نمادها")
-st.caption("وضعیت پردازش جمع‌آوری: " + ("در حال اجرا" if collector.is_alive() else "متوقف؛ گزارش خطا در گزارش اجرای سرویس"))
-
-@st.cache_data(ttl=20)
-def load(path):
-    if not Path(path).exists():
-        return pd.DataFrame()
-    con = sqlite3.connect(path, timeout=5)
-    try:
-        return pd.read_sql_query("SELECT ins_code,payload,updated_at FROM quotes", con)
-    finally:
-        con.close()
+st.caption("پایش داده‌های بازار و رویدادهای قیمتی؛ خروجی فعلی غربال اولیه است، نه سیگنال قطعی خرید.")
 
 if st.button("تازه‌سازی داده‌ها"):
     st.cache_data.clear()
 
-raw = load(str(DB))
+
+@st.cache_data(ttl=15)
+def load_data(path):
+    if not Path(path).exists():
+        return pd.DataFrame(), pd.DataFrame(), None, 0
+    con = sqlite3.connect(path, timeout=5)
+    try:
+        quotes = pd.read_sql_query("SELECT ins_code,payload,updated_at FROM quotes", con)
+        events = pd.read_sql_query(
+            "SELECT event_type,event_at,symbol,details FROM events ORDER BY event_at DESC LIMIT 50", con
+        )
+        latest = con.execute("SELECT MAX(observed_at) FROM observations").fetchone()[0]
+        count = con.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
+        return quotes, events, latest, count
+    finally:
+        con.close()
+
+
+raw, events, latest, observation_count = load_data(str(DB))
 if raw.empty:
-    st.warning("هنوز داده‌ای از منبع بازار دریافت نشده است. وضعیت اجرای سرویس و دسترسی آن به منبع TSETMC باید بررسی شود.")
-    st.caption(f"مسیر دیتابیس مشترک برنامه و جمع‌آوری‌کننده: {DB}")
+    st.warning("هنوز داده‌ای دریافت نشده است. دسترسی سرویس به TSETMC و گزارش اجرای سرویس را بررسی کنید.")
+    st.caption(f"جمع‌آورنده: {'فعال' if collector.is_alive() else 'متوقف'} | دیتابیس: {DB}")
     st.stop()
 
+try:
+    latest_dt = datetime.fromisoformat(latest) if latest else None
+    if latest_dt and latest_dt.tzinfo is None:
+        latest_dt = latest_dt.replace(tzinfo=TEHRAN)
+    age = (datetime.now(TEHRAN) - latest_dt).total_seconds() if latest_dt else None
+except (TypeError, ValueError):
+    age = None
+
+if age is None:
+    st.error("زمان آخرین مشاهده قابل تشخیص نیست؛ تازگی داده تأیید نشده است.")
+elif age > 180:
+    st.error(f"داده قدیمی است: آخرین مشاهده {int(age // 60)} دقیقه قبل.")
+else:
+    st.success(f"آخرین مشاهده بازار {int(age)} ثانیه قبل ثبت شده است.")
+
 rows = []
-for r in raw.to_dict("records"):
+for item in raw.to_dict("records"):
     try:
-        q = json.loads(r["payload"])
+        q = json.loads(item["payload"])
+        price, close, high = int(q.get("pl") or 0), int(q.get("pc") or 0), int(q.get("pmax") or 0)
+        rows.append({
+            "نماد": q.get("l18") or q.get("l30") or item["ins_code"],
+            "آخرین قیمت": price,
+            "تغییر روز (%)": round((price / close - 1) * 100, 2) if price and close else 0,
+            "ارزش معاملات (ریال)": int(q.get("tval") or 0),
+            "تعداد معاملات": int(q.get("tno") or 0),
+            "فاصله از سقف روز (%)": round((high - price) / high * 100, 2) if high and price else None,
+            "آخرین به‌روزرسانی": item["updated_at"],
+        })
     except (ValueError, TypeError):
         continue
-    p, pc, hi = int(q.get("pl") or 0), int(q.get("pc") or 0), int(q.get("pmax") or 0)
-    rows.append({
-        "نماد": q.get("l18") or q.get("l30") or r["ins_code"],
-        "آخرین قیمت": p,
-        "تغییر روز (%)": round((p / pc - 1) * 100, 2) if p and pc else 0,
-        "ارزش معاملات (ریال)": int(q.get("tval") or 0),
-        "تعداد معاملات": int(q.get("tno") or 0),
-        "فاصله از سقف روز (%)": round((hi - p) / hi * 100, 2) if hi and p else None,
-        "آخرین به‌روزرسانی": r["updated_at"],
-    })
 
 df = pd.DataFrame(rows)
 if df.empty:
-    st.warning("داده معتبر برای نمایش وجود ندارد.")
+    st.warning("هیچ داده معتبر قیمتی برای نمایش وجود ندارد.")
     st.stop()
 
 df["امتیاز اولیه"] = (
@@ -74,11 +101,43 @@ df["وضعیت"] = df["امتیاز اولیه"].apply(
     lambda x: "بررسی بیشتر" if x >= 80 else ("زیرنظر" if x >= 65 else "رد")
 )
 df = df.sort_values("امتیاز اولیه", ascending=False)
-a, b, c = st.columns(3)
+
+a, b, c, d = st.columns(4)
 a.metric("نمادهای دریافتی", len(df))
 b.metric("امتیاز ۸۰+", int((df["امتیاز اولیه"] >= 80).sum()))
 c.metric("امتیاز ۶۵ تا ۷۹", int(((df["امتیاز اولیه"] >= 65) & (df["امتیاز اولیه"] < 80)).sum()))
-floor = st.slider("حداقل امتیاز", 0, 100, 65)
-st.dataframe(df[df["امتیاز اولیه"] >= floor].head(100), use_container_width=True, hide_index=True)
-with st.expander("محدودیت‌های امتیاز فعلی"):
-    st.write("این امتیاز مقدماتی است و فقط ارزش معاملات، تعداد معاملات و فاصله از سقف روز را می‌سنجد. ورود پول حقیقی، قدرت خریدار، سابقه حمایت و مقاومت و اطلاعات بنیادی هنوز در امتیاز لحاظ نشده‌اند؛ بنابراین خروجی فعلی توصیه قطعی خرید نیست.")
+d.metric("مشاهدات ذخیره‌شده", f"{observation_count:,}")
+
+minimum = st.slider("حداقل امتیاز برای نمایش", 0, 100, 65)
+st.dataframe(df[df["امتیاز اولیه"] >= minimum].head(100), use_container_width=True, hide_index=True)
+
+st.subheader("رویدادهای قیمتی اخیر")
+if events.empty:
+    st.info("هنوز رویدادی ثبت نشده است.")
+else:
+    labels = {
+        "upper_limit_touched": "لمس سقف قیمت روز",
+        "retreat_after_upper_limit": "عقب‌نشینی پس از لمس سقف",
+    }
+    event_rows = []
+    for event in events.to_dict("records"):
+        try:
+            details = json.loads(event["details"])
+        except (ValueError, TypeError):
+            details = {}
+        event_rows.append({
+            "زمان": event["event_at"],
+            "نماد": event["symbol"],
+            "رویداد": labels.get(event["event_type"], event["event_type"]),
+            "عقب‌نشینی (%)": details.get("retreat_pct"),
+            "آخرین قیمت": details.get("last_price"),
+            "ارزش معاملات (ریال)": details.get("value"),
+        })
+    st.dataframe(pd.DataFrame(event_rows), use_container_width=True, hide_index=True)
+
+with st.expander("محدودیت‌های فعلی"):
+    st.write(
+        "امتیاز فعلی فقط ارزش معاملات، تعداد معاملات و فاصله از سقف روز را می‌سنجد. "
+        "ورود پول حقیقی، قدرت خریدار، حمایت و مقاومت تاریخی و فیلتر بنیادی هنوز محاسبه نمی‌شوند. "
+        "پس امتیاز بالا به‌تنهایی توصیه خرید نیست. داده زنده نیز تا مشاهده تازگی در زمان اجرا تأییدشده محسوب نمی‌شود."
+    )
