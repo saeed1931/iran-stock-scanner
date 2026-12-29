@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 import market_watch_worker as worker
 
 class FeedParserTests(unittest.TestCase):
@@ -27,6 +28,14 @@ class FeedParserTests(unittest.TestCase):
         rows=worker.parse_best_limits("12345,1,2,3,4,5,6,7;bad")
         self.assertEqual(len(rows),1)
         self.assertEqual(rows[0]["number"],1)
+
+    def test_bootstrap_with_retry(self):
+        expected=({"123": object()},7,12.5)
+        with mock.patch.object(worker,"bootstrap",side_effect=[worker.FeedError("temporary"),expected]) as bootstrap, mock.patch.object(worker.time,"sleep") as sleep, mock.patch.object(worker.log,"exception"):
+            result=worker.bootstrap_with_retry(object(),mock.Mock(),retry_seconds=3)
+        self.assertEqual(result,expected)
+        self.assertEqual(bootstrap.call_count,2)
+        sleep.assert_called_once_with(3)
 
 if __name__ == "__main__":
     unittest.main()
