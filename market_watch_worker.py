@@ -158,8 +158,20 @@ def bootstrap(session,c):
     log.info("Bootstrap: %d instruments, %d order-book rows; market_state=%s",len(quotes),len(limits),state[:120])
     return quotes,number(refid),time.monotonic()
 
+def bootstrap_with_retry(session,c,retry_seconds=30):
+    """Retry initial snapshot after temporary feed or database failures."""
+    while True:
+        try:
+            return bootstrap(session,c)
+        except Exception as exc:
+            c.rollback()
+            log.exception("initial_bootstrap_failed; retrying in %ss: %s",retry_seconds,exc)
+            time.sleep(retry_seconds)
+
+
 def run():
-    c=connect_db(); session=requests.Session(); quotes,refid,last_full=bootstrap(session,c)
+    c=connect_db(); session=requests.Session()
+    quotes,refid,last_full=bootstrap_with_retry(session,c)
     log.info("Collector active: poll=%ss database=%s",POLL_SECONDS,DB_PATH)
     while True:
         start=time.monotonic()
