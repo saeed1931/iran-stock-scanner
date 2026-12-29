@@ -93,6 +93,8 @@ def connect_db():
     c.execute("""CREATE TABLE IF NOT EXISTS observations(id INTEGER PRIMARY KEY AUTOINCREMENT,observed_at TEXT NOT NULL,ins_code TEXT NOT NULL,symbol TEXT,last_price INTEGER,close_price INTEGER,day_high INTEGER,upper_limit REAL,value INTEGER,volume INTEGER,trades INTEGER,feed_heven INTEGER)""")
     c.execute("CREATE INDEX IF NOT EXISTS idx_obs_code_time ON observations(ins_code,observed_at)")
     c.execute("CREATE TABLE IF NOT EXISTS best_limits(ins_code TEXT NOT NULL,level INTEGER NOT NULL,payload TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(ins_code,level))")
+    c.execute("CREATE TABLE IF NOT EXISTS best_limit_updates(id INTEGER PRIMARY KEY AUTOINCREMENT,observed_at TEXT NOT NULL,ins_code TEXT NOT NULL,level INTEGER NOT NULL,payload TEXT NOT NULL)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_limit_updates_code_time ON best_limit_updates(ins_code,observed_at)")
     c.execute("CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,event_key TEXT UNIQUE NOT NULL,event_type TEXT NOT NULL,event_at TEXT NOT NULL,ins_code TEXT NOT NULL,symbol TEXT,details TEXT NOT NULL)")
     c.commit(); return c
 
@@ -104,7 +106,9 @@ def persist_limits(c,rows):
     stamp=now_tehran()
     for row in rows:
         row=row.copy(); code=row.pop("ins_code"); level=row["number"]
-        c.execute("INSERT INTO best_limits VALUES(?,?,?,?) ON CONFLICT(ins_code,level) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at",(code,level,json.dumps(row,ensure_ascii=False),stamp))
+        payload=json.dumps(row,ensure_ascii=False)
+        c.execute("INSERT INTO best_limit_updates(observed_at,ins_code,level,payload) VALUES(?,?,?,?)",(stamp,code,level,payload))
+        c.execute("INSERT INTO best_limits VALUES(?,?,?,?) ON CONFLICT(ins_code,level) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at",(code,level,payload,stamp))
 
 def event_once(c,event_type,q,details):
     day=datetime.now(TEHRAN).strftime("%Y%m%d"); key=f"{day}:{q.ins_code}:{event_type}"
@@ -146,6 +150,9 @@ def bootstrap(session,c):
         q=parse_price_row(raw)
         if q: quotes[q.ins_code]=q
     if not quotes: raise FeedError("Initial feed had no valid 23/26-field quote rows; refusing to run")
+    # Replace current-state snapshots so instruments absent from a full refresh do not remain stale.
+    c.execute("DELETE FROM quotes")
+    c.execute("DELETE FROM best_limits")
     for q in quotes.values(): persist_quote(c,q)
     limits=parse_best_limits(best_limits); persist_limits(c,limits); c.commit()
     log.info("Bootstrap: %d instruments, %d order-book rows; market_state=%s",len(quotes),len(limits),state[:120])
