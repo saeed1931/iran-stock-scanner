@@ -90,26 +90,51 @@ if df.empty:
     st.warning("هیچ داده معتبر قیمتی برای نمایش وجود ندارد.")
     st.stop()
 
-df["امتیاز اولیه"] = (
-    df["ارزش معاملات (ریال)"].rank(pct=True) * 50
-    + df["تعداد معاملات"].rank(pct=True) * 25
+# Relative ranking for initial screening only; not the agreed six-factor score.
+# Missing client-flow, historical levels and fundamental data are not fabricated.
+df["رتبه غربال اولیه"] = (
+    df["ارزش معاملات (ریال)"].rank(pct=True) * 60
+    + df["تعداد معاملات"].rank(pct=True) * 20
     + df["فاصله از سقف روز (%)"].apply(
-        lambda x: 10 if pd.isna(x) else (25 if 0.2 <= x <= 3 else (12 if 0 <= x <= 5 else 0))
+        lambda x: 20 if pd.notna(x) and 0.2 <= x <= 3 else (10 if pd.notna(x) and 0 <= x <= 5 else 0)
     )
 ).round(1)
-df["وضعیت"] = df["امتیاز اولیه"].apply(
-    lambda x: "بررسی بیشتر" if x >= 80 else ("زیرنظر" if x >= 65 else "رد")
-)
-df = df.sort_values("امتیاز اولیه", ascending=False)
+df = df.sort_values("رتبه غربال اولیه", ascending=False)
 
 a, b, c, d = st.columns(4)
 a.metric("نمادهای دریافتی", len(df))
-b.metric("امتیاز ۸۰+", int((df["امتیاز اولیه"] >= 80).sum()))
-c.metric("امتیاز ۶۵ تا ۷۹", int(((df["امتیاز اولیه"] >= 65) & (df["امتیاز اولیه"] < 80)).sum()))
+b.metric("نمادهای با ارزش معاملات بالاتر", int((df["ارزش معاملات (ریال)"] >= df["ارزش معاملات (ریال)"].quantile(.75)).sum()))
+c.metric("نمادهای نزدیک سقف (۰ تا ۳٪)", int(df["فاصله از سقف روز (%)"].between(0, 3, inclusive="both").sum()))
 d.metric("مشاهدات ذخیره‌شده", f"{observation_count:,}")
 
-minimum = st.slider("حداقل امتیاز برای نمایش", 0, 100, 65)
-st.dataframe(df[df["امتیاز اولیه"] >= minimum].head(100), use_container_width=True, hide_index=True)
+st.subheader("روش اول: لمس سقف و عقب‌نشینی")
+st.caption("رویدادهای ثبت‌شده واقعی از جریان تابلوی امروز؛ این رویداد به‌تنهایی سیگنال ورود نیست.")
+minimum_value = st.number_input("حداقل ارزش معاملات (ریال)", min_value=0, value=0, step=1000000000)
+retreat_events = events[events["event_type"] == "retreat_after_upper_limit"].copy()
+if not retreat_events.empty:
+    retreat_events = retreat_events.merge(
+        df[["نماد", "ارزش معاملات (ریال)", "آخرین قیمت", "رتبه غربال اولیه"]],
+        left_on="symbol", right_on="نماد", how="left"
+    )
+    retreat_events = retreat_events[retreat_events["ارزش معاملات (ریال)"].fillna(0) >= minimum_value]
+    st.dataframe(
+        retreat_events[["event_at", "symbol", "details", "ارزش معاملات (ریال)", "آخرین قیمت", "رتبه غربال اولیه"]]
+        .rename(columns={"event_at":"زمان رویداد", "symbol":"نماد", "details":"جزئیات رویداد"}),
+        use_container_width=True, hide_index=True
+    )
+else:
+    st.info("تا این لحظه رویداد عقب‌نشینی پس از لمس سقف ثبت نشده است.")
+
+st.subheader("روش دوم: نمادهای نقدشونده نزدیک سقف روز")
+st.caption("فهرست بررسی دستی است؛ نزدیک‌بودن به سقف روز به‌تنهایی شکست مقاومت یا موقعیت خرید محسوب نمی‌شود.")
+near_ceiling = df[
+    df["فاصله از سقف روز (%)"].between(0, 3, inclusive="both")
+    & (df["ارزش معاملات (ریال)"] >= minimum_value)
+].copy()
+st.dataframe(
+    near_ceiling[["نماد", "آخرین قیمت", "تغییر روز (%)", "ارزش معاملات (ریال)", "تعداد معاملات", "فاصله از سقف روز (%)", "رتبه غربال اولیه", "آخرین به‌روزرسانی"]].head(100),
+    use_container_width=True, hide_index=True
+)
 
 st.subheader("رویدادهای قیمتی اخیر")
 if events.empty:
