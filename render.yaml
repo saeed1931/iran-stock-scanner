@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: iran-stock-scanner
+    runtime: python
+    region: frankfurt
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: streamlit run app.py --server.address 0.0.0.0 --server.port $PORT
+    autoDeploy: true
+    envVars:
+      - key: POLL_SECONDS
+        value: "60"
+      - key: FULL_REFRESH_SECONDS
+        value: "21600"
+      - key: SCANNER_DB_PATH
+        value: /var/data/market_watch.sqlite3
+      - key: LOG_LEVEL
+        value: INFO
+    disk:
+      name: market-watch-data
+      mountPath: /var/data
+      sizeGB: 1
